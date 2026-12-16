@@ -20,9 +20,20 @@ export interface DataCopy<T extends Item> {
 export interface DataCopyInternal<T extends Item> extends DataCopy<T> {
   __isTrackingChanges: boolean;
   __dirtyIndexes: number[];
+  // Inclusive index ranges whose items changed, e.g. all the items that moved
+  // when one was removed. Bounds may be infinite.
+  __dirtyRanges: Array<[number, number]>;
   __deque: Array<T>;
   __numberOfNegative: number;
-  __applyChanges: (pendingUpdates: Array<UpdateJob<T, any>>) => number[];
+  /**
+   * Runs the update jobs and returns the indices of the items that changed.
+   * Dirty ranges are limited to the visible window when it is given.
+   */
+  __applyChanges: (
+    pendingUpdates: Array<UpdateJob<T, any>>,
+    windowStart?: number,
+    windowEnd?: number,
+  ) => number[];
 }
 
 export function createItemsDataStructure<T extends Item>(
@@ -95,7 +106,12 @@ export function createItemsDataStructure<T extends Item>(
         this.__numberOfNegative--;
       }
       if (this.__isTrackingChanges) {
-        this.__dirtyIndexes.push(index);
+        // The items on the far side of the removed one move by one index.
+        if (index < 0) {
+          this.__dirtyRanges.push([Number.NEGATIVE_INFINITY, index]);
+        } else {
+          this.__dirtyRanges.push([index, Number.POSITIVE_INFINITY]);
+        }
       }
     },
     setAt: function setAt(index: number, value: T) {
@@ -113,24 +129,52 @@ export function createItemsDataStructure<T extends Item>(
     },
     setItems: function reset(items: Array<T>) {
       if (this.__isTrackingChanges) {
-        this.__deque.forEach((_item, i) => this.__dirtyIndexes.push(i));
+        // Indices are relative to the first non-negative item, so the old
+        // negative items need to be refreshed too.
+        this.__dirtyRanges.push([
+          Number.NEGATIVE_INFINITY,
+          Number.POSITIVE_INFINITY,
+        ]);
       }
       this.__deque = deepClone(items);
       this.__numberOfNegative = 0;
     },
-    __applyChanges: function __applyChanges(pendingUpdates) {
+    __applyChanges: function __applyChanges(
+      pendingUpdates,
+      windowStart,
+      windowEnd,
+    ) {
+      // Without a window, limit ranges to the indices used before or after.
+      let lowest = -this.__numberOfNegative;
+      let highest = this.length - 1 - this.__numberOfNegative;
+
       this.__isTrackingChanges = true;
       for (let updateJob of pendingUpdates) {
         updateJob(this);
       }
       this.__isTrackingChanges = false;
-      const res = this.__dirtyIndexes.map((i) => i);
+
+      lowest = Math.min(lowest, -this.__numberOfNegative);
+      highest = Math.max(highest, this.length - 1 - this.__numberOfNegative);
+      if (windowStart != null && windowEnd != null) {
+        lowest = windowStart;
+        highest = windowEnd;
+      }
+
+      const dirty = new Set<number>(this.__dirtyIndexes);
+      for (const [from, to] of this.__dirtyRanges) {
+        for (let i = Math.max(from, lowest); i <= Math.min(to, highest); ++i) {
+          dirty.add(i);
+        }
+      }
       this.__dirtyIndexes = [];
-      return res;
+      this.__dirtyRanges = [];
+      return Array.from(dirty);
     },
     __deque: deepClone(initialDeque),
     __numberOfNegative: 0, // allow negative indexes so that indices are constant
     __dirtyIndexes: [],
+    __dirtyRanges: [],
     __isTrackingChanges: false,
   };
 
